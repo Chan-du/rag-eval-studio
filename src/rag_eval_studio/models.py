@@ -1,10 +1,10 @@
-"""Core domain models for documents, retrieval, generation, and evaluation."""
+"""Core domain models for documents, retrieval, generation, evaluation, and sweeps."""
 
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-RetrievalStrategy = Literal["bm25", "vector", "hybrid"]
+RetrievalStrategy = Literal["bm25", "vector", "hybrid", "hybrid_rerank"]
 
 
 class Document(BaseModel):
@@ -56,6 +56,7 @@ class GenerationResult(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     provider: str
     model: str
+    abstained: bool = False
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_ms: float = 0.0
@@ -67,8 +68,10 @@ class RAGResponse(BaseModel):
     query: str
     strategy: RetrievalStrategy
     answer: str
+    abstained: bool = False
     citations: list[Citation]
     retrieved_chunks: list[RetrievedChunk]
+    filters_applied: dict[str, str] = Field(default_factory=dict)
     retrieval_latency_ms: float
     generation_latency_ms: float
     total_latency_ms: float
@@ -84,6 +87,16 @@ class EvalSample(BaseModel):
     relevant_doc_ids: list[str]
     reference_answer: str
     category: str = "general"
+    unanswerable: bool = False
+
+
+class LLMJudgeScore(BaseModel):
+    """Optional LLM-as-a-Judge scores on a 0-1 normalized scale."""
+
+    faithfulness: float
+    context_relevance: float
+    answer_correctness: float
+    reasoning: str = ""
 
 
 class SampleEvalResult(BaseModel):
@@ -92,17 +105,24 @@ class SampleEvalResult(BaseModel):
     sample_id: str
     question: str
     category: str
+    unanswerable: bool = False
+    abstained: bool = False
     retrieved_doc_ids: list[str]
     relevant_doc_ids: list[str]
+    hit_at_k: float
     recall_at_k: float
     precision_at_k: float
     mrr: float
     ndcg_at_k: float
     faithfulness: float
     answer_relevance: float
+    rouge_l: float
     citation_precision: float
+    abstention_correct: float | None = None
+    failure_mode: str = "ok"
     latency_ms: float
     generated_answer: str
+    judge_score: LLMJudgeScore | None = None
 
 
 class StrategyBenchmarkResult(BaseModel):
@@ -110,13 +130,57 @@ class StrategyBenchmarkResult(BaseModel):
 
     strategy: RetrievalStrategy
     top_k: int
+    alpha: float | None = None
+    chunk_size: int | None = None
     num_samples: int
+    avg_hit_at_k: float
     avg_recall_at_k: float
     avg_precision_at_k: float
     avg_mrr: float
     avg_ndcg_at_k: float
     avg_faithfulness: float
     avg_answer_relevance: float
+    avg_rouge_l: float
     avg_citation_precision: float
+    abstention_accuracy: float | None = None
     avg_latency_ms: float
+    p95_latency_ms: float = 0.0
     samples: list[SampleEvalResult] = Field(default_factory=list)
+
+
+class SweepPoint(BaseModel):
+    """Single hyperparameter experiment result in a grid search sweep."""
+
+    strategy: RetrievalStrategy
+    chunk_size: int
+    chunk_overlap: int
+    top_k: int
+    alpha: float
+    avg_recall_at_k: float
+    avg_mrr: float
+    avg_ndcg_at_k: float
+    avg_faithfulness: float
+    avg_answer_relevance: float
+    avg_latency_ms: float
+    composite_score: float
+
+
+class MetricDelta(BaseModel):
+    """Difference between a candidate benchmark run and a baseline run."""
+
+    strategy: str
+    metric: str
+    baseline: float
+    candidate: float
+    delta: float
+    regressed: bool
+
+
+class RegressionReport(BaseModel):
+    """Comparison of a new benchmark against a saved baseline."""
+
+    passed: bool
+    tolerance: float
+    deltas: list[MetricDelta] = Field(default_factory=list)
+    regressed_samples: list[dict[str, Any]] = Field(default_factory=list)
+    improved_samples: list[dict[str, Any]] = Field(default_factory=list)

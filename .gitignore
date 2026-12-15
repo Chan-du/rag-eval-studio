@@ -28,4 +28,6 @@ env/
 
 # Generated artifacts
 reports/*.json
+reports/*.md
 !reports/.gitkeep
+.rag_index/

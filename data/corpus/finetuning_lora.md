@@ -1,3 +1,7 @@
+---
+category: training
+domain: finetuning
+---
 # Fine-Tuning, LoRA, and Alignment Techniques
 
 ## When to Use RAG vs Fine-Tuning

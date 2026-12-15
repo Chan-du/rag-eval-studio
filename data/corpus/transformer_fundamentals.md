@@ -1,3 +1,7 @@
+---
+category: inference
+domain: transformers
+---
 # Transformer Architecture & Inference Optimization
 
 ## Scaled Dot-Product Self-Attention

@@ -1,4 +1,4 @@
-"""Grounded RAG generation with inline citations and pluggable LLM providers."""
+"""Grounded RAG generation with inline citations, abstention detection, and pluggable providers."""
 
 from __future__ import annotations
 
@@ -17,9 +17,24 @@ _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 GROUNDED_SYSTEM_PROMPT = (
     "You are a precise AI engineering assistant. Answer the user's question using ONLY "
     "the numbered context snippets below. Cite every factual claim inline using square "
-    "brackets like [1] or [2]. If the context does not contain enough information, "
-    "explicitly say so rather than guessing."
+    "brackets like [1] or [2]. If the context does not contain enough information to answer "
+    "the question, respond with: 'Insufficient context in the knowledge base to answer this question.'"
 )
+
+_ABSTENTION_MARKERS = (
+    "insufficient context",
+    "does not contain enough information",
+    "cannot answer this question",
+    "could not find relevant context",
+    "not mentioned in the provided context",
+    "not enough information",
+)
+
+
+def detect_abstention(answer: str) -> bool:
+    """Detect whether an LLM response abstained due to insufficient context."""
+    lowered = answer.lower()
+    return any(marker in lowered for marker in _ABSTENTION_MARKERS)
 
 
 def _format_context_prompt(query: str, chunks: list[RetrievedChunk]) -> str:
@@ -63,54 +78,103 @@ class BaseLLMProvider(ABC):
     def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
         """Generate a grounded answer with inline citations from retrieved chunks."""
 
+    def raw_complete(self, system_prompt: str, user_prompt: str) -> str:
+        """Optional plain text completion helper used by LLM-as-a-Judge and synthetic eval."""
+        raise NotImplementedError(f"{self.provider_name} does not implement raw_complete")
+
 
 class LocalGroundedLLM(BaseLLMProvider):
-    """Deterministic, zero-API-key extractive synthesizer with strict inline citations.
+    """Deterministic, zero-API-key extractive synthesizer with strict inline citations and abstention.
 
-    Selects the highest-signal sentences from retrieved context chunks based on
-    query-term overlap and retrieval rank, guaranteeing 100% groundedness for
-    offline demos, CI tests, and reproducible benchmarking.
+    Selects the highest-signal sentences across retrieved chunks based on query-term overlap
+    and retrieval rank. Abstains cleanly when retrieved chunks lack sufficient overlap with
+    the user's question, preventing hallucinated answers on out-of-domain queries.
     """
 
     provider_name = "local"
-    model_name = "extractive-grounded-v1"
+    model_name = "extractive-grounded-v2"
+
+    def __init__(self, min_term_overlap: float = 0.14) -> None:
+        self.min_term_overlap = min_term_overlap
 
     def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
         start = time.perf_counter()
         if not chunks:
             elapsed = (time.perf_counter() - start) * 1000
             return GenerationResult(
-                answer="I could not find relevant context in the knowledge base to answer this question.",
+                answer="Insufficient context in the knowledge base to answer this question.",
                 citations=[],
                 provider=self.provider_name,
                 model=self.model_name,
+                abstained=True,
                 latency_ms=round(elapsed, 2),
             )
 
         query_terms = set(tokenize(query))
-        scored_sentences: list[tuple[float, int, str]] = []
+        all_context_terms: set[str] = set()
+        for rc in chunks:
+            all_context_terms.update(tokenize(f"{rc.chunk.title} {rc.chunk.section} {rc.chunk.text}"))
 
+        global_overlap = len(query_terms & all_context_terms) / max(len(query_terms), 1)
+        if global_overlap < self.min_term_overlap:
+            elapsed = (time.perf_counter() - start) * 1000
+            return GenerationResult(
+                answer="Insufficient context in the knowledge base to answer this question.",
+                citations=[],
+                provider=self.provider_name,
+                model=self.model_name,
+                abstained=True,
+                prompt_tokens=sum(len(rc.chunk.text.split()) for rc in chunks),
+                completion_tokens=11,
+                latency_ms=round(elapsed, 2),
+            )
+
+        scored_sentences: list[tuple[float, float, int, str]] = []
         for idx, rc in enumerate(chunks, start=1):
+            heading_terms = set(tokenize(f"{rc.chunk.title} {rc.chunk.section}"))
             sentences = _SENTENCE_RE.split(rc.chunk.text.strip())
             for sentence in sentences:
                 clean = sentence.strip()
                 if len(clean) < 25:
                     continue
                 sent_terms = set(tokenize(clean))
-                overlap = len(query_terms & sent_terms) / max(len(query_terms), 1)
+                direct_overlap = len(query_terms & sent_terms) / max(len(query_terms), 1)
+                enriched_overlap = len(query_terms & (sent_terms | heading_terms)) / max(
+                    len(query_terms), 1
+                )
                 rank_bonus = 1.0 / (idx + 1.0)
-                score = (0.75 * overlap) + (0.25 * rank_bonus)
-                scored_sentences.append((score, idx, clean))
+                score = (0.55 * direct_overlap) + (0.25 * enriched_overlap) + (0.20 * rank_bonus)
+                scored_sentences.append((score, enriched_overlap, idx, clean))
 
         scored_sentences.sort(key=lambda item: item[0], reverse=True)
 
         selected: list[str] = []
         seen_normalized: set[str] = set()
-        for _score, idx, sentence in scored_sentences:
+        used_chunk_indices: set[int] = set()
+        for _score, overlap, idx, sentence in scored_sentences:
+            if overlap <= 0.0 and selected:
+                continue
             norm = sentence.lower()[:80]
             if norm in seen_normalized:
                 continue
+            # Prefer diversity across chunks for multi-doc synthesis when possible
+            if len(selected) == 1 and idx in used_chunk_indices and len(scored_sentences) > 2:
+                alt = next(
+                    (
+                        item
+                        for item in scored_sentences
+                        if item[2] not in used_chunk_indices
+                        and item[1] >= 0.15
+                        and item[3].lower()[:80] not in seen_normalized
+                    ),
+                    None,
+                )
+                if alt is not None:
+                    _, _, idx, sentence = alt
+                    norm = sentence.lower()[:80]
+
             seen_normalized.add(norm)
+            used_chunk_indices.add(idx)
             ending = "" if sentence.endswith((".", "!", "?")) else "."
             selected.append(f"{sentence}{ending} [{idx}]")
             if len(selected) >= 3:
@@ -129,6 +193,7 @@ class LocalGroundedLLM(BaseLLMProvider):
             citations=citations,
             provider=self.provider_name,
             model=self.model_name,
+            abstained=False,
             prompt_tokens=sum(len(rc.chunk.text.split()) for rc in chunks),
             completion_tokens=len(answer.split()),
             latency_ms=round(elapsed, 2),
@@ -143,6 +208,23 @@ class OpenAIProvider(BaseLLMProvider):
     def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
         self.api_key = api_key
         self.model_name = model
+
+    def raw_complete(self, system_prompt: str, user_prompt: str) -> str:
+        response = httpx.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={
+                "model": self.model_name,
+                "temperature": 0.1,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            },
+            timeout=30.0,
+        )
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"].strip()
 
     def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
         start = time.perf_counter()
@@ -164,12 +246,14 @@ class OpenAIProvider(BaseLLMProvider):
         payload = response.json()
         answer = payload["choices"][0]["message"]["content"].strip()
         usage = payload.get("usage", {})
+        abstained = detect_abstention(answer)
         elapsed = (time.perf_counter() - start) * 1000
         return GenerationResult(
             answer=answer,
-            citations=_build_citations(chunks, answer),
+            citations=[] if abstained else _build_citations(chunks, answer),
             provider=self.provider_name,
             model=self.model_name,
+            abstained=abstained,
             prompt_tokens=usage.get("prompt_tokens", 0),
             completion_tokens=usage.get("completion_tokens", 0),
             latency_ms=round(elapsed, 2),
@@ -184,6 +268,23 @@ class GeminiProvider(BaseLLMProvider):
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
         self.api_key = api_key
         self.model_name = model
+
+    def raw_complete(self, system_prompt: str, user_prompt: str) -> str:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model_name}:generateContent?key={self.api_key}"
+        )
+        response = httpx.post(
+            url,
+            json={
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"parts": [{"text": user_prompt}]}],
+                "generationConfig": {"temperature": 0.1},
+            },
+            timeout=30.0,
+        )
+        response.raise_for_status()
+        return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
 
     def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
         start = time.perf_counter()
@@ -205,12 +306,14 @@ class GeminiProvider(BaseLLMProvider):
         payload = response.json()
         answer = payload["candidates"][0]["content"]["parts"][0]["text"].strip()
         usage = payload.get("usageMetadata", {})
+        abstained = detect_abstention(answer)
         elapsed = (time.perf_counter() - start) * 1000
         return GenerationResult(
             answer=answer,
-            citations=_build_citations(chunks, answer),
+            citations=[] if abstained else _build_citations(chunks, answer),
             provider=self.provider_name,
             model=self.model_name,
+            abstained=abstained,
             prompt_tokens=usage.get("promptTokenCount", 0),
             completion_tokens=usage.get("candidatesTokenCount", 0),
             latency_ms=round(elapsed, 2),
@@ -226,30 +329,34 @@ class OllamaProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         self.model_name = model
 
-    def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
-        start = time.perf_counter()
-        prompt = _format_context_prompt(query, chunks)
+    def raw_complete(self, system_prompt: str, user_prompt: str) -> str:
         response = httpx.post(
             f"{self.base_url}/api/chat",
             json={
                 "model": self.model_name,
                 "stream": False,
                 "messages": [
-                    {"role": "system", "content": GROUNDED_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
                 ],
             },
             timeout=60.0,
         )
         response.raise_for_status()
-        payload = response.json()
-        answer = payload["message"]["content"].strip()
+        return response.json()["message"]["content"].strip()
+
+    def generate(self, query: str, chunks: list[RetrievedChunk]) -> GenerationResult:
+        start = time.perf_counter()
+        prompt = _format_context_prompt(query, chunks)
+        answer = self.raw_complete(GROUNDED_SYSTEM_PROMPT, prompt)
+        abstained = detect_abstention(answer)
         elapsed = (time.perf_counter() - start) * 1000
         return GenerationResult(
             answer=answer,
-            citations=_build_citations(chunks, answer),
+            citations=[] if abstained else _build_citations(chunks, answer),
             provider=self.provider_name,
             model=self.model_name,
+            abstained=abstained,
             latency_ms=round(elapsed, 2),
         )
 

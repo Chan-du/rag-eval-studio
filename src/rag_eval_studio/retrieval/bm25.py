@@ -1,4 +1,4 @@
-"""BM25+ lexical retriever implemented with pure Python & NumPy."""
+"""BM25+ lexical retriever with metadata filtering."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ _STOPWORDS = frozenset(
         "has", "have", "in", "is", "it", "of", "on", "or", "that", "the",
         "to", "was", "were", "will", "with", "what", "how", "why", "when",
         "which", "do", "does", "can", "into", "this", "these", "those",
+        "should", "would", "could", "their", "them", "they", "you", "your",
     }
 )
 
@@ -24,6 +25,21 @@ def tokenize(text: str) -> list[str]:
     tokens = _TOKEN_RE.findall(text.lower())
     filtered = [tok for tok in tokens if tok not in _STOPWORDS and len(tok) > 1]
     return filtered or tokens
+
+
+def matches_filters(chunk: Chunk, filters: dict[str, str] | None) -> bool:
+    """Check whether a chunk satisfies all key-value metadata filter constraints."""
+    if not filters:
+        return True
+    for key, expected in filters.items():
+        if key == "doc_id":
+            if chunk.doc_id.lower() != expected.lower():
+                return False
+            continue
+        actual = chunk.metadata.get(key)
+        if actual is None or str(actual).lower() != expected.lower():
+            return False
+    return True
 
 
 class BM25Retriever:
@@ -47,7 +63,6 @@ class BM25Retriever:
         doc_freq: Counter[str] = Counter()
 
         for chunk in self._chunks:
-            # Include title and section so heading terms boost exact lexical matches
             combined = f"{chunk.title} {chunk.section} {chunk.text}"
             tokens = tokenize(combined)
             tf = Counter(tokens)
@@ -63,8 +78,13 @@ class BM25Retriever:
             for term, df in doc_freq.items()
         }
 
-    def retrieve(self, query: str, top_k: int = 4) -> list[RetrievedChunk]:
-        """Return top_k chunks ranked by BM25+ score."""
+    def retrieve(
+        self,
+        query: str,
+        top_k: int = 4,
+        filters: dict[str, str] | None = None,
+    ) -> list[RetrievedChunk]:
+        """Return top_k chunks ranked by BM25+ score, optionally constrained by metadata filters."""
         if not self._chunks or top_k <= 0:
             return []
 
@@ -74,6 +94,8 @@ class BM25Retriever:
 
         scores: list[tuple[int, float]] = []
         for idx, tf in enumerate(self._term_freqs):
+            if filters and not matches_filters(self._chunks[idx], filters):
+                continue
             dl = self._doc_lengths[idx]
             norm = 1.0 - self.b + self.b * (dl / self._avg_dl) if self._avg_dl > 0 else 1.0
             score = 0.0

@@ -1,8 +1,15 @@
 """API request and response schemas."""
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
-from rag_eval_studio.models import RetrievalStrategy, StrategyBenchmarkResult
+from rag_eval_studio.models import (
+    EvalSample,
+    RetrievalStrategy,
+    StrategyBenchmarkResult,
+    SweepPoint,
+)
 
 
 class HealthResponse(BaseModel):
@@ -11,6 +18,9 @@ class HealthResponse(BaseModel):
     chunks_indexed: int
     llm_provider: str
     llm_model: str
+    embedding_provider: str
+    embedding_model: str
+    reranker: str
 
 
 class IngestDocumentRequest(BaseModel):
@@ -18,6 +28,7 @@ class IngestDocumentRequest(BaseModel):
     title: str = Field(..., min_length=1, examples=["Custom Engineering Notes"])
     content: str = Field(..., min_length=10)
     source: str = "api"
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class IngestResponse(BaseModel):
@@ -28,18 +39,49 @@ class IngestResponse(BaseModel):
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=2, examples=["How does Reciprocal Rank Fusion work?"])
-    strategy: RetrievalStrategy = "hybrid"
+    strategy: RetrievalStrategy = "hybrid_rerank"
     top_k: int = Field(default=4, ge=1, le=20)
     alpha: float | None = Field(default=None, ge=0.0, le=1.0)
     rrf_k: int | None = Field(default=None, ge=1, le=200)
+    filters: dict[str, str] | None = Field(
+        default=None,
+        examples=[{"category": "retrieval"}],
+    )
 
 
 class EvaluateRequest(BaseModel):
-    strategies: list[RetrievalStrategy] = Field(default_factory=lambda: ["bm25", "vector", "hybrid"])
+    strategies: list[RetrievalStrategy] = Field(
+        default_factory=lambda: ["bm25", "vector", "hybrid", "hybrid_rerank"]
+    )
     top_k: int = Field(default=4, ge=1, le=10)
     alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    use_llm_judge: bool = False
 
 
 class EvaluateResponse(BaseModel):
     num_samples: int
     results: list[StrategyBenchmarkResult]
+
+
+class SweepRequest(BaseModel):
+    strategy: RetrievalStrategy = "hybrid_rerank"
+    chunk_sizes: list[int] = Field(default_factory=lambda: [300, 450, 650])
+    alphas: list[float] = Field(default_factory=lambda: [0.2, 0.5, 0.8])
+    top_ks: list[int] = Field(default_factory=lambda: [3, 5])
+
+
+class SweepResponse(BaseModel):
+    num_configs: int
+    best_config: SweepPoint | None
+    results: list[SweepPoint]
+
+
+class GenerateEvalRequest(BaseModel):
+    max_samples: int = Field(default=10, ge=2, le=50)
+    use_llm: bool = False
+    include_unanswerable: bool = True
+
+
+class GenerateEvalResponse(BaseModel):
+    num_samples: int
+    samples: list[EvalSample]

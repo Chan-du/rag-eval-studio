@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  lint-and-test:
+  lint-test-and-rag-gate:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -30,8 +30,10 @@ jobs:
       - name: Lint with Ruff
         run: ruff check src tests
 
-      - name: Run test suite with coverage
+      - name: Run unit, API, and CLI tests with coverage
         run: pytest --cov=rag_eval_studio --cov-report=term-missing
 
-      - name: Run RAG benchmark smoke check
-        run: python -m rag_eval_studio.evaluation.runner
+      - name: Run RAG benchmark & enforce CI quality gate
+        run: |
+          rag-eval benchmark --top-k 4
+          rag-eval gate --strategy hybrid_rerank --min-recall 0.90 --min-mrr 0.90 --min-faithfulness 0.90 --min-abstention 0.90

@@ -1,23 +1,30 @@
-"""FastAPI application exposing hybrid RAG query, ingestion, and evaluation endpoints."""
+"""FastAPI application exposing hybrid RAG query, multi-format upload, persistence, sweeps & eval."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from rag_eval_studio import __version__
 from rag_eval_studio.api.schemas import (
     EvaluateRequest,
     EvaluateResponse,
+    GenerateEvalRequest,
+    GenerateEvalResponse,
     HealthResponse,
     IngestDocumentRequest,
     IngestResponse,
     QueryRequest,
+    SweepRequest,
+    SweepResponse,
 )
 from rag_eval_studio.evaluation.runner import BenchmarkRunner, load_eval_dataset
+from rag_eval_studio.evaluation.synth import SyntheticEvalGenerator
+from rag_eval_studio.ingestion.chunker import load_document_from_bytes
 from rag_eval_studio.models import Document, RAGResponse
 from rag_eval_studio.pipeline import RAGPipeline
 
@@ -28,15 +35,18 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        if not rag_pipeline.documents and rag_pipeline.cfg.corpus_dir.exists():
-            rag_pipeline.load_corpus()
+        if not rag_pipeline.documents:
+            if (rag_pipeline.cfg.index_dir / "documents.json").exists():
+                rag_pipeline.load_index()
+            elif rag_pipeline.cfg.corpus_dir.exists():
+                rag_pipeline.load_corpus()
         yield
 
     app = FastAPI(
         title="RAG Eval Studio API",
         description=(
-            "Production-grade Hybrid RAG (BM25+ + Dense Vector + Reciprocal Rank Fusion) "
-            "and Automated RAG Evaluation Service."
+            "Production-grade Hybrid RAG (BM25+ + Dense Vector + Reciprocal Rank Fusion + Reranker), "
+            "Multi-Format Document Ingestion, Hyperparameter Sweeps, and Automated RAG Evaluation."
         ),
         version=__version__,
         lifespan=lifespan,
@@ -50,6 +60,17 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def add_process_time_header(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        start = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
+        return response
+
     @app.get("/health", response_model=HealthResponse, tags=["System"])
     def health() -> HealthResponse:
         return HealthResponse(
@@ -58,6 +79,9 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             chunks_indexed=len(rag_pipeline.chunks),
             llm_provider=rag_pipeline.llm.provider_name,
             llm_model=rag_pipeline.llm.model_name,
+            embedding_provider=rag_pipeline.embedder.provider_name,
+            embedding_model=rag_pipeline.embedder.model_name,
+            reranker=rag_pipeline.reranker.name,
         )
 
     @app.get("/documents", tags=["Ingestion"])
@@ -67,7 +91,9 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
                 "doc_id": doc.doc_id,
                 "title": doc.title,
                 "source": doc.source,
+                "metadata": doc.metadata,
                 "char_count": len(doc.content),
+                "chunk_count": sum(1 for c in rag_pipeline.chunks if c.doc_id == doc.doc_id),
             }
             for doc in rag_pipeline.documents
         ]
@@ -79,6 +105,7 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             title=payload.title,
             content=payload.content,
             source=payload.source,
+            metadata=payload.metadata,
         )
         chunk_count = rag_pipeline.ingest_documents([doc], replace=False)
         return IngestResponse(
@@ -86,6 +113,65 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             documents_indexed=len(rag_pipeline.documents),
             chunks_indexed=chunk_count,
         )
+
+    @app.post("/documents/upload", response_model=IngestResponse, tags=["Ingestion"])
+    async def upload_document(
+        file: UploadFile = File(...),
+        category: str | None = Form(default=None),
+    ) -> IngestResponse:
+        filename = file.filename or "uploaded.txt"
+        data = await file.read()
+        try:
+            docs = load_document_from_bytes(
+                filename=filename,
+                data=data,
+                base_metadata={"category": category} if category else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not docs:
+            raise HTTPException(status_code=400, detail="No extractable text found in uploaded file.")
+
+        chunk_count = rag_pipeline.ingest_documents(docs, replace=False)
+        return IngestResponse(
+            message=f"Uploaded and indexed '{filename}' ({len(docs)} document(s)).",
+            documents_indexed=len(rag_pipeline.documents),
+            chunks_indexed=chunk_count,
+        )
+
+    @app.delete("/documents/{doc_id}", response_model=IngestResponse, tags=["Ingestion"])
+    def delete_document(doc_id: str) -> IngestResponse:
+        deleted = rag_pipeline.delete_document(doc_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")
+        return IngestResponse(
+            message=f"Deleted document '{doc_id}' and rebuilt index.",
+            documents_indexed=len(rag_pipeline.documents),
+            chunks_indexed=len(rag_pipeline.chunks),
+        )
+
+    @app.post("/index/save", tags=["Persistence"])
+    def save_index() -> dict[str, object]:
+        saved_dir = rag_pipeline.save_index()
+        return {
+            "message": "Persisted index to disk.",
+            "index_dir": str(saved_dir),
+            "documents_indexed": len(rag_pipeline.documents),
+            "chunks_indexed": len(rag_pipeline.chunks),
+        }
+
+    @app.post("/index/load", tags=["Persistence"])
+    def load_index() -> dict[str, object]:
+        try:
+            chunk_count = rag_pipeline.load_index()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "message": "Loaded persisted index from disk.",
+            "documents_indexed": len(rag_pipeline.documents),
+            "chunks_indexed": chunk_count,
+        }
 
     @app.post("/query", response_model=RAGResponse, tags=["RAG"])
     def query_rag(payload: QueryRequest) -> RAGResponse:
@@ -100,6 +186,7 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             top_k=payload.top_k,
             alpha=payload.alpha,
             rrf_k=payload.rrf_k,
+            filters=payload.filters,
         )
 
     @app.post("/evaluate", response_model=EvaluateResponse, tags=["Evaluation"])
@@ -116,8 +203,44 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             strategies=payload.strategies,
             top_k=payload.top_k,
             alpha=payload.alpha,
+            use_llm_judge=payload.use_llm_judge,
         )
         return EvaluateResponse(num_samples=len(samples), results=results)
+
+    @app.post("/sweep", response_model=SweepResponse, tags=["Evaluation"])
+    def sweep_hyperparameters(payload: SweepRequest) -> SweepResponse:
+        if not rag_pipeline.chunks:
+            raise HTTPException(
+                status_code=400,
+                detail="Knowledge base is empty. Ingest documents before running sweeps.",
+            )
+        samples = load_eval_dataset(rag_pipeline.cfg.eval_dataset_path)
+        runner = BenchmarkRunner(rag_pipeline)
+        points = runner.run_hyperparameter_sweep(
+            samples=samples,
+            chunk_sizes=payload.chunk_sizes,
+            alphas=payload.alphas,
+            top_ks=payload.top_ks,
+            strategy=payload.strategy,
+        )
+        return SweepResponse(
+            num_configs=len(points),
+            best_config=points[0] if points else None,
+            results=points,
+        )
+
+    @app.post("/eval-dataset/generate", response_model=GenerateEvalResponse, tags=["Evaluation"])
+    def generate_eval_dataset(payload: GenerateEvalRequest) -> GenerateEvalResponse:
+        if not rag_pipeline.chunks:
+            raise HTTPException(status_code=400, detail="Knowledge base is empty.")
+        generator = SyntheticEvalGenerator(llm=rag_pipeline.llm)
+        samples = generator.generate(
+            chunks=rag_pipeline.chunks,
+            max_samples=payload.max_samples,
+            use_llm=payload.use_llm,
+            include_unanswerable=payload.include_unanswerable,
+        )
+        return GenerateEvalResponse(num_samples=len(samples), samples=samples)
 
     return app
 

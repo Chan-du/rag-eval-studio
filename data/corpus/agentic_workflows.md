@@ -1,3 +1,7 @@
+---
+category: agents
+domain: orchestration
+---
 # Agentic LLM Workflows & Tool Calling
 
 ## ReAct and Tool Orchestration

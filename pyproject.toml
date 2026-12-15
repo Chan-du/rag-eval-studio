@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rag-eval-studio"
-version = "0.1.0"
-description = "Hybrid Retrieval-Augmented Generation (BM25 + Dense Vector + RRF) and Automated RAG Evaluation Platform"
+version = "0.2.0"
+description = "Production Hybrid RAG (BM25+ + Dense Vector + RRF + Reranker), Automated Evaluation, Hyperparameter Sweeps, and CI Quality Gates"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -21,6 +21,9 @@ dependencies = [
     "pandas>=2.2.0",
     "plotly>=5.24.0",
     "python-multipart>=0.0.12",
+    "pypdf>=5.0.0",
+    "typer>=0.12.0",
+    "rich>=13.9.0",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +32,9 @@ dev = [
     "pytest-cov>=5.0.0",
     "ruff>=0.7.0",
 ]
+
+[project.scripts]
+rag-eval = "rag_eval_studio.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -45,3 +51,12 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "typer.Argument",
+    "typer.Option",
+]

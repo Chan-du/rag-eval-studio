@@ -1,3 +1,7 @@
+---
+category: retrieval
+domain: vector_db
+---
 # Vector Databases & Approximate Nearest Neighbor Indexing
 
 ## HNSW Graph Indexing
