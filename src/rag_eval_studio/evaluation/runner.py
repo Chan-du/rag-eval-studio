@@ -12,6 +12,7 @@ from rag_eval_studio.config import settings
 from rag_eval_studio.evaluation.judge import LLMJudge
 from rag_eval_studio.evaluation.metrics import (
     answer_relevance_score,
+    citation_attribution_score,
     citation_precision_score,
     diagnose_failure_mode,
     faithfulness_score,
@@ -23,8 +24,10 @@ from rag_eval_studio.evaluation.metrics import (
     rouge_l_score,
 )
 from rag_eval_studio.models import (
+    ChunkingStrategy,
     EvalSample,
     MetricDelta,
+    QueryTransformMode,
     RegressionReport,
     RetrievalStrategy,
     SampleEvalResult,
@@ -32,6 +35,7 @@ from rag_eval_studio.models import (
     SweepPoint,
 )
 from rag_eval_studio.pipeline import RAGPipeline
+from rag_eval_studio.tracking import ExperimentTracker
 
 
 def load_eval_dataset(path: Path | None = None) -> list[EvalSample]:
@@ -60,8 +64,13 @@ def load_benchmark_results(path: Path) -> list[StrategyBenchmarkResult]:
 class BenchmarkRunner:
     """Evaluates retrieval, reranking, grounded generation, sweeps, and regressions."""
 
-    def __init__(self, pipeline: RAGPipeline) -> None:
+    def __init__(
+        self,
+        pipeline: RAGPipeline,
+        tracker: ExperimentTracker | None = None,
+    ) -> None:
         self.pipeline = pipeline
+        self.tracker = tracker
 
     def evaluate_strategy(
         self,
@@ -70,9 +79,10 @@ class BenchmarkRunner:
         top_k: int = 4,
         alpha: float | None = None,
         rrf_k: int | None = None,
+        query_transform: QueryTransformMode = "none",
         use_llm_judge: bool = False,
     ) -> StrategyBenchmarkResult:
-        """Run all evaluation samples against a single retrieval strategy."""
+        """Run all evaluation samples against a single retrieval strategy (bypassing cache)."""
         judge = LLMJudge(self.pipeline.llm) if use_llm_judge else None
         results: list[SampleEvalResult] = []
 
@@ -83,6 +93,8 @@ class BenchmarkRunner:
                 top_k=top_k,
                 alpha=alpha,
                 rrf_k=rrf_k,
+                query_transform=query_transform,
+                use_cache=False,
             )
             retrieved_docs = [rc.chunk.doc_id for rc in response.retrieved_chunks]
 
@@ -92,13 +104,22 @@ class BenchmarkRunner:
                 prec = 0.0
                 mrr = 0.0
                 ndcg = 0.0
-                faith = 1.0 if response.abstained else faithfulness_score(
-                    response.answer, response.retrieved_chunks
+                faith = (
+                    1.0
+                    if response.abstained
+                    else faithfulness_score(response.answer, response.retrieved_chunks)
+                )
+                attr = (
+                    1.0
+                    if response.abstained
+                    else citation_attribution_score(response.answer, response.retrieved_chunks)
                 )
                 ans_rel = 1.0 if response.abstained else 0.0
                 rl = 1.0 if response.abstained else 0.0
-                cite_prec = 1.0 if response.abstained else citation_precision_score(
-                    response.answer, len(response.retrieved_chunks)
+                cite_prec = (
+                    1.0
+                    if response.abstained
+                    else citation_precision_score(response.answer, len(response.retrieved_chunks))
                 )
                 abstention_ok: float | None = 1.0 if response.abstained else 0.0
             else:
@@ -108,6 +129,7 @@ class BenchmarkRunner:
                 mrr = mean_reciprocal_rank(retrieved_docs, sample.relevant_doc_ids)
                 ndcg = ndcg_at_k(retrieved_docs, sample.relevant_doc_ids)
                 faith = faithfulness_score(response.answer, response.retrieved_chunks)
+                attr = citation_attribution_score(response.answer, response.retrieved_chunks)
                 ans_rel = answer_relevance_score(response.answer, sample.reference_answer)
                 rl = rouge_l_score(response.answer, sample.reference_answer)
                 cite_prec = citation_precision_score(
@@ -147,6 +169,7 @@ class BenchmarkRunner:
                     mrr=mrr,
                     ndcg_at_k=ndcg,
                     faithfulness=faith,
+                    citation_attribution=attr,
                     answer_relevance=ans_rel,
                     rouge_l=rl,
                     citation_precision=cite_prec,
@@ -164,6 +187,8 @@ class BenchmarkRunner:
 
         return StrategyBenchmarkResult(
             strategy=strategy,
+            chunking_strategy=self.pipeline.chunking_strategy,
+            query_transform=query_transform,
             top_k=top_k,
             alpha=self.pipeline.hybrid.alpha if alpha is None else alpha,
             chunk_size=self.pipeline.chunk_size,
@@ -176,6 +201,9 @@ class BenchmarkRunner:
             avg_mrr=round(mean(r.mrr for r in answerable), 4) if answerable else 0.0,
             avg_ndcg_at_k=round(mean(r.ndcg_at_k for r in answerable), 4) if answerable else 0.0,
             avg_faithfulness=round(mean(r.faithfulness for r in answerable), 4)
+            if answerable
+            else 0.0,
+            avg_citation_attribution=round(mean(r.citation_attribution for r in answerable), 4)
             if answerable
             else 0.0,
             avg_answer_relevance=round(mean(r.answer_relevance for r in answerable), 4)
@@ -202,25 +230,32 @@ class BenchmarkRunner:
         strategies: list[RetrievalStrategy] | None = None,
         top_k: int = 4,
         alpha: float | None = None,
+        query_transform: QueryTransformMode = "none",
         use_llm_judge: bool = False,
+        log_run: bool = False,
+        tag: str = "",
     ) -> list[StrategyBenchmarkResult]:
-        """Benchmark multiple retrieval strategies side-by-side."""
+        """Benchmark multiple retrieval strategies side-by-side and optionally log to SQLite."""
         targets: list[RetrievalStrategy] = strategies or [
             "bm25",
             "vector",
             "hybrid",
             "hybrid_rerank",
         ]
-        return [
+        results = [
             self.evaluate_strategy(
                 samples=samples,
                 strategy=s,
                 top_k=top_k,
                 alpha=alpha,
+                query_transform=query_transform,
                 use_llm_judge=use_llm_judge,
             )
             for s in targets
         ]
+        if log_run and self.tracker is not None:
+            self.tracker.log_results(results, tag=tag)
+        return results
 
     def run_hyperparameter_sweep(
         self,
@@ -228,55 +263,68 @@ class BenchmarkRunner:
         chunk_sizes: list[int] | None = None,
         alphas: list[float] | None = None,
         top_ks: list[int] | None = None,
+        chunking_strategies: list[ChunkingStrategy] | None = None,
         strategy: RetrievalStrategy = "hybrid_rerank",
         overlap_ratio: float = 0.18,
     ) -> list[SweepPoint]:
-        """Grid search over chunk_size, hybrid alpha, and top_k to find optimal RAG config."""
+        """Grid search over chunking_strategy, chunk_size, hybrid alpha, and top_k."""
         sizes = chunk_sizes or [300, 450, 650]
-        alpha_grid = alphas or [0.2, 0.5, 0.8]
+        alpha_grid = alphas or [0.25, 0.5, 0.75]
         k_grid = top_ks or [3, 5]
+        chunkers: list[ChunkingStrategy] = chunking_strategies or [self.pipeline.chunking_strategy]
 
         orig_chunk_size = self.pipeline.chunk_size
         orig_chunk_overlap = self.pipeline.chunk_overlap
+        orig_chunking = self.pipeline.chunking_strategy
         points: list[SweepPoint] = []
 
         try:
-            for c_size in sizes:
-                c_overlap = max(20, min(c_size - 20, int(c_size * overlap_ratio)))
-                self.pipeline.rechunk(chunk_size=c_size, chunk_overlap=c_overlap)
-                for k in k_grid:
-                    for alpha in alpha_grid:
-                        res = self.evaluate_strategy(
-                            samples=samples,
-                            strategy=strategy,
-                            top_k=k,
-                            alpha=alpha,
-                        )
-                        composite = round(
-                            0.35 * res.avg_recall_at_k
-                            + 0.25 * res.avg_mrr
-                            + 0.25 * res.avg_ndcg_at_k
-                            + 0.15 * res.avg_faithfulness,
-                            4,
-                        )
-                        points.append(
-                            SweepPoint(
+            for c_strat in chunkers:
+                for c_size in sizes:
+                    c_overlap = max(20, min(c_size - 20, int(c_size * overlap_ratio)))
+                    self.pipeline.rechunk(
+                        chunk_size=c_size,
+                        chunk_overlap=c_overlap,
+                        chunking_strategy=c_strat,
+                    )
+                    for k in k_grid:
+                        for alpha in alpha_grid:
+                            res = self.evaluate_strategy(
+                                samples=samples,
                                 strategy=strategy,
-                                chunk_size=c_size,
-                                chunk_overlap=c_overlap,
                                 top_k=k,
                                 alpha=alpha,
-                                avg_recall_at_k=res.avg_recall_at_k,
-                                avg_mrr=res.avg_mrr,
-                                avg_ndcg_at_k=res.avg_ndcg_at_k,
-                                avg_faithfulness=res.avg_faithfulness,
-                                avg_answer_relevance=res.avg_answer_relevance,
-                                avg_latency_ms=res.avg_latency_ms,
-                                composite_score=composite,
                             )
-                        )
+                            composite = round(
+                                0.35 * res.avg_recall_at_k
+                                + 0.25 * res.avg_mrr
+                                + 0.25 * res.avg_ndcg_at_k
+                                + 0.15 * res.avg_faithfulness,
+                                4,
+                            )
+                            points.append(
+                                SweepPoint(
+                                    strategy=strategy,
+                                    chunking_strategy=c_strat,
+                                    chunk_size=c_size,
+                                    chunk_overlap=c_overlap,
+                                    top_k=k,
+                                    alpha=alpha,
+                                    avg_recall_at_k=res.avg_recall_at_k,
+                                    avg_mrr=res.avg_mrr,
+                                    avg_ndcg_at_k=res.avg_ndcg_at_k,
+                                    avg_faithfulness=res.avg_faithfulness,
+                                    avg_answer_relevance=res.avg_answer_relevance,
+                                    avg_latency_ms=res.avg_latency_ms,
+                                    composite_score=composite,
+                                )
+                            )
         finally:
-            self.pipeline.rechunk(chunk_size=orig_chunk_size, chunk_overlap=orig_chunk_overlap)
+            self.pipeline.rechunk(
+                chunk_size=orig_chunk_size,
+                chunk_overlap=orig_chunk_overlap,
+                chunking_strategy=orig_chunking,
+            )
 
         points.sort(key=lambda p: (p.composite_score, -p.avg_latency_ms), reverse=True)
         return points
@@ -332,6 +380,7 @@ def compare_to_baseline(
         ("avg_mrr", "MRR"),
         ("avg_ndcg_at_k", "NDCG@K"),
         ("avg_faithfulness", "Faithfulness"),
+        ("avg_citation_attribution", "Cite Attribution"),
         ("avg_rouge_l", "ROUGE-L"),
     ]
 
@@ -395,16 +444,16 @@ def compare_to_baseline(
 def format_markdown_report(results: list[StrategyBenchmarkResult]) -> str:
     """Render strategy benchmark results as a GitHub-flavored Markdown table."""
     lines = [
-        "| Strategy | Top-K | Hit@K | Recall@K | Precision@K | MRR | NDCG@K | Faithfulness | ROUGE-L | Abstention | Avg / P95 Latency (ms) |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Strategy | Top-K | Hit@K | Recall@K | Prec@K | MRR | NDCG@K | Faithfulness | Cite Attr. | ROUGE-L | Abstention | Avg / P95 (ms) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in results:
         abst = f"{r.abstention_accuracy:.3f}" if r.abstention_accuracy is not None else "n/a"
         lines.append(
             f"| `{r.strategy}` | {r.top_k} | {r.avg_hit_at_k:.3f} | {r.avg_recall_at_k:.3f} | "
             f"{r.avg_precision_at_k:.3f} | {r.avg_mrr:.3f} | {r.avg_ndcg_at_k:.3f} | "
-            f"{r.avg_faithfulness:.3f} | {r.avg_rouge_l:.3f} | {abst} | "
-            f"{r.avg_latency_ms:.2f} / {r.p95_latency_ms:.2f} |"
+            f"{r.avg_faithfulness:.3f} | {r.avg_citation_attribution:.3f} | "
+            f"{r.avg_rouge_l:.3f} | {abst} | {r.avg_latency_ms:.2f} / {r.p95_latency_ms:.2f} |"
         )
     return "\n".join(lines)
 

@@ -1,18 +1,23 @@
-"""FastAPI application exposing hybrid RAG query, multi-format upload, persistence, sweeps & eval."""
+"""FastAPI service: Hybrid RAG, SSE streaming, batch querying, telemetry, sweeps & experiment history."""
 
 from __future__ import annotations
 
+import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from rag_eval_studio import __version__
 from rag_eval_studio.api.schemas import (
+    BatchQueryRequest,
+    BatchQueryResponse,
     EvaluateRequest,
     EvaluateResponse,
+    ExperimentHistoryResponse,
     GenerateEvalRequest,
     GenerateEvalResponse,
     HealthResponse,
@@ -27,11 +32,13 @@ from rag_eval_studio.evaluation.synth import SyntheticEvalGenerator
 from rag_eval_studio.ingestion.chunker import load_document_from_bytes
 from rag_eval_studio.models import Document, RAGResponse
 from rag_eval_studio.pipeline import RAGPipeline
+from rag_eval_studio.tracking import ExperimentTracker
 
 
 def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
     """Application factory for testing and production deployments."""
     rag_pipeline = pipeline or RAGPipeline()
+    tracker = ExperimentTracker(rag_pipeline.cfg.tracker_db_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -45,8 +52,9 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
     app = FastAPI(
         title="RAG Eval Studio API",
         description=(
-            "Production-grade Hybrid RAG (BM25+ + Dense Vector + Reciprocal Rank Fusion + Reranker), "
-            "Multi-Format Document Ingestion, Hyperparameter Sweeps, and Automated RAG Evaluation."
+            "Production-grade Hybrid RAG (BM25+ + Dense Vector + RRF + Reranker), "
+            "SSE Streaming, Semantic Chunking, Query Caching, Hyperparameter Sweeps, "
+            "Experiment Tracking, and Automated RAG Evaluation."
         ),
         version=__version__,
         lifespan=lifespan,
@@ -77,12 +85,17 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             status="ok",
             documents_indexed=len(rag_pipeline.documents),
             chunks_indexed=len(rag_pipeline.chunks),
+            chunking_strategy=rag_pipeline.chunking_strategy,
             llm_provider=rag_pipeline.llm.provider_name,
             llm_model=rag_pipeline.llm.model_name,
             embedding_provider=rag_pipeline.embedder.provider_name,
             embedding_model=rag_pipeline.embedder.model_name,
             reranker=rag_pipeline.reranker.name,
         )
+
+    @app.get("/metrics", tags=["System"])
+    def metrics() -> dict[str, object]:
+        return rag_pipeline.telemetry()
 
     @app.get("/documents", tags=["Ingestion"])
     def list_documents() -> list[dict[str, object]]:
@@ -187,33 +200,89 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             alpha=payload.alpha,
             rrf_k=payload.rrf_k,
             filters=payload.filters,
+            query_transform=payload.query_transform,
+            use_cache=payload.use_cache,
         )
+
+    @app.post("/query/batch", response_model=BatchQueryResponse, tags=["RAG"])
+    def batch_query_rag(payload: BatchQueryRequest) -> BatchQueryResponse:
+        if not rag_pipeline.chunks:
+            raise HTTPException(status_code=400, detail="Knowledge base is empty.")
+        responses = [
+            rag_pipeline.query(
+                query=item.query,
+                strategy=item.strategy,
+                top_k=item.top_k,
+                alpha=item.alpha,
+                rrf_k=item.rrf_k,
+                filters=item.filters,
+                query_transform=item.query_transform,
+                use_cache=item.use_cache,
+            )
+            for item in payload.queries
+        ]
+        return BatchQueryResponse(count=len(responses), responses=responses)
+
+    @app.post("/query/stream", tags=["RAG"])
+    def stream_query_rag(payload: QueryRequest) -> StreamingResponse:
+        """Stream retrieved evidence first, then answer tokens via Server-Sent Events (SSE)."""
+        if not rag_pipeline.chunks:
+            raise HTTPException(status_code=400, detail="Knowledge base is empty.")
+
+        def event_generator() -> Iterator[str]:
+            response = rag_pipeline.query(
+                query=payload.query,
+                strategy=payload.strategy,
+                top_k=payload.top_k,
+                alpha=payload.alpha,
+                rrf_k=payload.rrf_k,
+                filters=payload.filters,
+                query_transform=payload.query_transform,
+                use_cache=payload.use_cache,
+            )
+            retrieval_payload = {
+                "strategy": response.strategy,
+                "cache_hit": response.cache_hit,
+                "retrieval_latency_ms": response.retrieval_latency_ms,
+                "citations": [c.model_dump() for c in response.citations],
+            }
+            yield f"event: retrieval\ndata: {json.dumps(retrieval_payload)}\n\n"
+
+            for token in response.answer.split(" "):
+                yield f"event: token\ndata: {json.dumps({'token': token + ' '})}\n\n"
+
+            done_payload = {
+                "abstained": response.abstained,
+                "total_latency_ms": response.total_latency_ms,
+                "provider": response.provider,
+                "model": response.model,
+            }
+            yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
+
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
 
     @app.post("/evaluate", response_model=EvaluateResponse, tags=["Evaluation"])
     def evaluate_strategies(payload: EvaluateRequest) -> EvaluateResponse:
         if not rag_pipeline.chunks:
-            raise HTTPException(
-                status_code=400,
-                detail="Knowledge base is empty. Ingest documents before running benchmarks.",
-            )
+            raise HTTPException(status_code=400, detail="Knowledge base is empty.")
         samples = load_eval_dataset(rag_pipeline.cfg.eval_dataset_path)
-        runner = BenchmarkRunner(rag_pipeline)
+        runner = BenchmarkRunner(rag_pipeline, tracker=tracker)
         results = runner.compare_strategies(
             samples=samples,
             strategies=payload.strategies,
             top_k=payload.top_k,
             alpha=payload.alpha,
+            query_transform=payload.query_transform,
             use_llm_judge=payload.use_llm_judge,
+            log_run=payload.log_run,
+            tag=payload.tag,
         )
         return EvaluateResponse(num_samples=len(samples), results=results)
 
     @app.post("/sweep", response_model=SweepResponse, tags=["Evaluation"])
     def sweep_hyperparameters(payload: SweepRequest) -> SweepResponse:
         if not rag_pipeline.chunks:
-            raise HTTPException(
-                status_code=400,
-                detail="Knowledge base is empty. Ingest documents before running sweeps.",
-            )
+            raise HTTPException(status_code=400, detail="Knowledge base is empty.")
         samples = load_eval_dataset(rag_pipeline.cfg.eval_dataset_path)
         runner = BenchmarkRunner(rag_pipeline)
         points = runner.run_hyperparameter_sweep(
@@ -221,6 +290,7 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             chunk_sizes=payload.chunk_sizes,
             alphas=payload.alphas,
             top_ks=payload.top_ks,
+            chunking_strategies=payload.chunking_strategies,
             strategy=payload.strategy,
         )
         return SweepResponse(
@@ -241,6 +311,11 @@ def create_app(pipeline: RAGPipeline | None = None) -> FastAPI:
             include_unanswerable=payload.include_unanswerable,
         )
         return GenerateEvalResponse(num_samples=len(samples), samples=samples)
+
+    @app.get("/experiments", response_model=ExperimentHistoryResponse, tags=["Evaluation"])
+    def list_experiments(limit: int = 30, strategy: str | None = None) -> ExperimentHistoryResponse:
+        runs = tracker.list_runs(limit=limit, strategy=strategy)
+        return ExperimentHistoryResponse(count=len(runs), runs=runs)
 
     return app
 

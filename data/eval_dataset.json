@@ -22,111 +22,160 @@
   },
   {
     "sample_id": "q04",
+    "category": "retrieval",
+    "question": "How does Matryoshka Representation Learning (MRL) reduce vector storage costs?",
+    "relevant_doc_ids": ["embedding_models_chunking"],
+    "reference_answer": "Matryoshka Representation Learning concentrates semantic information in leading dimensions so embeddings can be truncated from 1536 down to 256 or 512 dimensions, cutting memory 3x to 6x with minimal quality loss."
+  },
+  {
+    "sample_id": "q05",
+    "category": "retrieval",
+    "question": "What is the difference between semantic chunking and late chunking?",
+    "relevant_doc_ids": ["embedding_models_chunking"],
+    "reference_answer": "Semantic chunking places split boundaries where cosine similarity between adjacent sentences drops sharply, whereas late chunking encodes the full document first before mean-pooling token vectors into chunk embeddings."
+  },
+  {
+    "sample_id": "q06",
+    "category": "retrieval",
+    "question": "Why does Lost-in-the-Middle reordering place top-ranked chunks at the beginning and end of the prompt?",
+    "relevant_doc_ids": ["embedding_models_chunking"],
+    "reference_answer": "Lost-in-the-Middle reordering places the highest-relevance evidence at the start and end of the context window where transformer attention is strongest, alongside deduplication and token budget enforcement."
+  },
+  {
+    "sample_id": "q07",
     "category": "evaluation",
     "question": "What are the three components of the RAG Triad for evaluating RAG systems?",
     "relevant_doc_ids": ["llm_evaluation"],
     "reference_answer": "The RAG Triad consists of Context Relevance, Faithfulness (or Groundedness), and Answer Relevance."
   },
   {
-    "sample_id": "q05",
+    "sample_id": "q08",
     "category": "evaluation",
     "question": "What is the difference between Recall@K, MRR, and NDCG@K in retrieval evaluation?",
     "relevant_doc_ids": ["llm_evaluation"],
     "reference_answer": "Recall@K measures the fraction of relevant documents retrieved in the top K, MRR measures the reciprocal rank of the first relevant result, and NDCG@K accounts for both relevance and ranking position across multiple relevant documents."
   },
   {
-    "sample_id": "q06",
+    "sample_id": "q09",
+    "category": "evaluation",
+    "question": "How do Pseudo-Relevance Feedback (PRF) and HyDE bridge vocabulary mismatch in RAG?",
+    "relevant_doc_ids": ["observability_caching_llms"],
+    "reference_answer": "PRF mines salient domain terms from top initial retrieval hits for a second-pass query without LLM calls, while HyDE prompts an LLM to generate a hypothetical answer passage whose embedding bridges the vocabulary gap."
+  },
+  {
+    "sample_id": "q10",
+    "category": "evaluation",
+    "question": "Why is sentence-level citation attribution stronger than checking citation bounds alone?",
+    "relevant_doc_ids": ["observability_caching_llms"],
+    "reference_answer": "Citation attribution verifies that each cited sentence is specifically supported by the chunk it references, catching misattributed citations where a model cites [2] for content from [1]."
+  },
+  {
+    "sample_id": "q11",
     "category": "inference",
     "question": "How does KV caching speed up autoregressive LLM decoding?",
     "relevant_doc_ids": ["transformer_fundamentals"],
     "reference_answer": "KV caching stores previously computed key and value tensors in GPU HBM so new tokens attend to cached states, reducing per-step generation complexity from quadratic to linear."
   },
   {
-    "sample_id": "q07",
+    "sample_id": "q12",
     "category": "inference",
     "question": "How does FlashAttention reduce memory usage and speed up self-attention?",
     "relevant_doc_ids": ["transformer_fundamentals"],
     "reference_answer": "FlashAttention tiles Q, K, and V blocks in fast GPU SRAM to avoid materializing the full N x N attention matrix in high-bandwidth memory, achieving 2x to 4x speedups."
   },
   {
-    "sample_id": "q08",
+    "sample_id": "q13",
     "category": "inference",
     "question": "How do PagedAttention and continuous batching improve vLLM serving throughput?",
     "relevant_doc_ids": ["llm_serving_inference"],
     "reference_answer": "Continuous iteration-level batching frees slots as soon as sequences finish, while PagedAttention stores KV cache in non-contiguous fixed-size blocks to eliminate memory fragmentation and share KV prefixes."
   },
   {
-    "sample_id": "q09",
+    "sample_id": "q14",
     "category": "inference",
     "question": "How does speculative decoding accelerate autoregressive token generation without losing quality?",
     "relevant_doc_ids": ["llm_serving_inference"],
     "reference_answer": "Speculative decoding uses a small draft model to propose K candidate tokens that a larger target LLM verifies in a single parallel forward pass, yielding 2x to 3x lossless speedups."
   },
   {
-    "sample_id": "q10",
+    "sample_id": "q15",
     "category": "inference",
     "question": "What is the difference between TTFT and TPOT in LLM inference latency SLAs?",
     "relevant_doc_ids": ["llm_serving_inference"],
     "reference_answer": "Time To First Token (TTFT) is dominated by prompt prefill compute, whereas Time Per Output Token (TPOT) measures inter-token decoding latency bound by memory bandwidth."
   },
   {
-    "sample_id": "q11",
-    "category": "training",
-    "question": "When should an engineering team choose RAG over fine-tuning?",
-    "relevant_doc_ids": ["finetuning_lora"],
-    "reference_answer": "Choose RAG when knowledge changes frequently, requires strict source attribution, or resides in proprietary databases; choose fine-tuning to adapt style, domain jargon, or structured tool-calling reliability."
-  },
-  {
-    "sample_id": "q12",
-    "category": "training",
-    "question": "How do LoRA and QLoRA reduce GPU memory during LLM fine-tuning?",
-    "relevant_doc_ids": ["finetuning_lora"],
-    "reference_answer": "LoRA freezes base weights and injects trainable low-rank matrices into attention projections, while QLoRA quantizes the frozen base model to 4-bit NormalFloat (NF4) with double quantization."
-  },
-  {
-    "sample_id": "q13",
-    "category": "training",
-    "question": "How does Direct Preference Optimization (DPO) simplify RLHF?",
-    "relevant_doc_ids": ["finetuning_lora"],
-    "reference_answer": "DPO eliminates the separate reward model and PPO loop by directly optimizing the policy on chosen versus rejected pairs using a closed-form binary cross-entropy objective."
-  },
-  {
-    "sample_id": "q14",
-    "category": "retrieval",
-    "question": "How does HNSW indexing work and what does efSearch control?",
-    "relevant_doc_ids": ["vector_databases"],
-    "reference_answer": "HNSW builds a multi-layered proximity graph with long-range links in upper layers and dense local connections in lower layers; efSearch trades off query latency for higher recall."
-  },
-  {
-    "sample_id": "q15",
-    "category": "retrieval",
-    "question": "How do IVF-PQ and scalar or binary quantization reduce vector database RAM usage?",
-    "relevant_doc_ids": ["vector_databases"],
-    "reference_answer": "IVF-PQ partitions vectors into Voronoi cells and compresses sub-vectors into codebook indices, while int8 scalar and binary quantization cut memory footprints by 4x to 32x."
-  },
-  {
     "sample_id": "q16",
+    "category": "training",
+    "question": "How do LoRA, QLoRA, and DPO work in LLM post-training?",
+    "relevant_doc_ids": ["finetuning_lora"],
+    "reference_answer": "LoRA injects trainable low-rank matrices into frozen attention layers, QLoRA quantizes the frozen base model to 4-bit NF4, and DPO aligns preferences directly on chosen vs rejected pairs without a separate reward model."
+  },
+  {
+    "sample_id": "q17",
+    "category": "retrieval",
+    "question": "How do HNSW, IVF-PQ, and scalar or binary quantization balance recall and RAM usage in vector databases?",
+    "relevant_doc_ids": ["vector_databases"],
+    "reference_answer": "HNSW builds multi-layered proximity graphs tuned via efSearch for low-latency recall, while IVF-PQ and int8/binary quantization compress vectors by 4x to 32x with minimal accuracy loss when rescored."
+  },
+  {
+    "sample_id": "q18",
     "category": "security",
     "question": "How does indirect prompt injection differ from direct prompt injection and how do ACLs prevent tenant leakage?",
     "relevant_doc_ids": ["rag_security_governance"],
     "reference_answer": "Indirect prompt injection hides adversarial instructions inside retrieved documents, while document-level ACLs enforce pre-filtered retrieval scoped by tenant_id or clearance before generation."
   },
   {
-    "sample_id": "q17",
+    "sample_id": "q19",
     "category": "multi_hop",
     "question": "How do KV caching and PagedAttention work together to optimize LLM memory during serving?",
     "relevant_doc_ids": ["transformer_fundamentals", "llm_serving_inference"],
     "reference_answer": "KV caching avoids recomputing key and value tensors for previous tokens during decoding, and PagedAttention manages that KV cache in non-contiguous fixed-size blocks to eliminate memory fragmentation."
   },
   {
-    "sample_id": "q18",
+    "sample_id": "q20",
     "category": "multi_hop",
     "question": "How do metadata pre-filtering in vector databases and document-level ACLs protect multi-tenant RAG systems?",
     "relevant_doc_ids": ["vector_databases", "rag_security_governance"],
     "reference_answer": "Vector databases execute single-stage pre-filtering on tenant metadata without collapsing recall, while document-level ACLs attach tenant_id and clearance metadata to enforce authorization before retrieval."
   },
   {
-    "sample_id": "q19",
+    "sample_id": "q21",
+    "category": "multi_hop",
+    "question": "How do bi-encoder retrieval, cross-encoder reranking, and Reciprocal Rank Fusion combine in a production RAG architecture?",
+    "relevant_doc_ids": ["rag_architecture", "embedding_models_chunking"],
+    "reference_answer": "Bi-encoders provide fast Stage-1 vector search fused with BM25 via RRF, and cross-encoder rerankers jointly attend over query and candidate passages in Stage-2 to push the best evidence to rank 1."
+  },
+  {
+    "sample_id": "q22",
+    "category": "multi_hop",
+    "question": "How do ReAct tool guardrails and prompt injection defenses protect agentic RAG pipelines?",
+    "relevant_doc_ids": ["agentic_workflows", "rag_security_governance"],
+    "reference_answer": "Agentic pipelines pair Pydantic/JSON Schema tool validation, step budgets, and human approval gates with separating untrusted retrieved data from system instructions to stop indirect prompt injection."
+  },
+  {
+    "sample_id": "q23",
+    "category": "paraphrased",
+    "question": "Why does keeping all requests locked together in one batch waste GPU cycles when responses finish at different lengths?",
+    "relevant_doc_ids": ["llm_serving_inference"],
+    "reference_answer": "Static batching wastes GPU compute when requests finish at different lengths; continuous iteration-level batching immediately frees completed slots for new incoming sequences."
+  },
+  {
+    "sample_id": "q24",
+    "category": "paraphrased",
+    "question": "How can a team slash repeat LLM gateway bills and cut latency when enterprise users keep asking similar questions?",
+    "relevant_doc_ids": ["observability_caching_llms"],
+    "reference_answer": "Layering an LRU/TTL exact-query cache with a semantic cache keyed by high-similarity query embeddings cuts inference spend by 30 to 60 percent on repetitive enterprise traffic."
+  },
+  {
+    "sample_id": "q25",
+    "category": "paraphrased",
+    "question": "How can you shrink high-dimensional embeddings before storing them without retraining a brand-new model?",
+    "relevant_doc_ids": ["embedding_models_chunking"],
+    "reference_answer": "Matryoshka Representation Learning concentrates semantic signal in leading dimensions so 1536-dim vectors can be truncated to 256 or 512 dimensions while retaining over 95 percent of retrieval quality."
+  },
+  {
+    "sample_id": "q26",
     "category": "unanswerable",
     "question": "What was the exact 1998 maritime tariff for exporting Antarctic krill to Norway?",
     "relevant_doc_ids": [],
@@ -134,9 +183,17 @@
     "unanswerable": true
   },
   {
-    "sample_id": "q20",
+    "sample_id": "q27",
     "category": "unanswerable",
     "question": "Which sourdough starter hydration percentage won the 2024 Parisian baguette championship?",
+    "relevant_doc_ids": [],
+    "reference_answer": "Insufficient context in the knowledge base to answer this question.",
+    "unanswerable": true
+  },
+  {
+    "sample_id": "q28",
+    "category": "unanswerable",
+    "question": "What torque specification is required for the cylinder head bolts on a 1974 Alfa Romeo GTV?",
     "relevant_doc_ids": [],
     "reference_answer": "Insufficient context in the knowledge base to answer this question.",
     "unanswerable": true

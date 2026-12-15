@@ -29,5 +29,7 @@ env/
 # Generated artifacts
 reports/*.json
 reports/*.md
+reports/*.html
 !reports/.gitkeep
 .rag_index/
+.rag_eval_runs.db

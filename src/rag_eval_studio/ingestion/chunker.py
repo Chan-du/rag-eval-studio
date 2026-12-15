@@ -1,4 +1,4 @@
-"""Multi-format document loading (MD, TXT, PDF, JSON, JSONL, CSV, code) and section-aware chunking."""
+"""Multi-format document loading & 3 chunking strategies (fixed, section-aware, semantic)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from pypdf import PdfReader
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.preprocessing import normalize
 
-from rag_eval_studio.models import Chunk, Document
+from rag_eval_studio.models import Chunk, ChunkingStrategy, Document
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
@@ -23,18 +26,82 @@ SUPPORTED_EXTENSIONS = frozenset(
 
 
 class DocumentChunker:
-    """Splits documents into overlapping chunks while preserving Markdown sections."""
+    """Splits documents using fixed-window, section-aware, or semantic-breakpoint chunking."""
 
-    def __init__(self, chunk_size: int = 450, chunk_overlap: int = 80) -> None:
+    def __init__(
+        self,
+        chunk_size: int = 450,
+        chunk_overlap: int = 80,
+        strategy: ChunkingStrategy = "section",
+        semantic_breakpoint_percentile: float = 30.0,
+    ) -> None:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         if chunk_overlap < 0 or chunk_overlap >= chunk_size:
             raise ValueError("chunk_overlap must be >= 0 and < chunk_size")
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        self.strategy = strategy
+        self.semantic_breakpoint_percentile = semantic_breakpoint_percentile
 
     def chunk_document(self, document: Document) -> list[Chunk]:
-        """Split a single Document into section-aware overlapping Chunks."""
+        """Split a single Document into Chunks according to the configured strategy."""
+        if self.strategy == "fixed":
+            return self._chunk_fixed(document)
+        if self.strategy == "semantic":
+            return self._chunk_semantic(document)
+        return self._chunk_section_aware(document)
+
+    def chunk_documents(self, documents: list[Document]) -> list[Chunk]:
+        """Chunk a batch of documents."""
+        all_chunks: list[Chunk] = []
+        for doc in documents:
+            all_chunks.extend(self.chunk_document(doc))
+        return all_chunks
+
+    def _make_chunk(
+        self,
+        document: Document,
+        section: str,
+        text: str,
+        idx: int,
+    ) -> Chunk:
+        cleaned = text.strip()
+        return Chunk(
+            chunk_id=f"{document.doc_id}::chunk-{idx:03d}",
+            doc_id=document.doc_id,
+            title=document.title,
+            section=section,
+            text=cleaned,
+            chunk_index=idx,
+            metadata={
+                **document.metadata,
+                "source": document.source,
+                "chunking_strategy": self.strategy,
+                "char_count": len(cleaned),
+            },
+        )
+
+    def _chunk_fixed(self, document: Document) -> list[Chunk]:
+        """Naive fixed-character sliding window chunking (useful baseline for ablations)."""
+        text = re.sub(r"\s+", " ", document.content).strip()
+        if not text:
+            return []
+        step = self.chunk_size - self.chunk_overlap
+        chunks: list[Chunk] = []
+        idx = 0
+        for start in range(0, len(text), step):
+            piece = text[start : start + self.chunk_size].strip()
+            if not piece:
+                continue
+            chunks.append(self._make_chunk(document, document.title, piece, idx))
+            idx += 1
+            if start + self.chunk_size >= len(text):
+                break
+        return chunks
+
+    def _chunk_section_aware(self, document: Document) -> list[Chunk]:
+        """Preserve Markdown headings and split on sentence boundaries with overlap."""
         sections = self._split_into_sections(document.content, default_section=document.title)
         chunks: list[Chunk] = []
         chunk_idx = 0
@@ -44,31 +111,71 @@ class DocumentChunker:
                 cleaned = text_piece.strip()
                 if not cleaned:
                     continue
-                chunks.append(
-                    Chunk(
-                        chunk_id=f"{document.doc_id}::chunk-{chunk_idx:03d}",
-                        doc_id=document.doc_id,
-                        title=document.title,
-                        section=section_title,
-                        text=cleaned,
-                        chunk_index=chunk_idx,
-                        metadata={
-                            **document.metadata,
-                            "source": document.source,
-                            "char_count": len(cleaned),
-                        },
+                chunks.append(self._make_chunk(document, section_title, cleaned, chunk_idx))
+                chunk_idx += 1
+        return chunks
+
+    def _chunk_semantic(self, document: Document) -> list[Chunk]:
+        """Detect topic shifts between adjacent sentences using TF-IDF cosine similarity drops."""
+        sections = self._split_into_sections(document.content, default_section=document.title)
+        chunks: list[Chunk] = []
+        chunk_idx = 0
+
+        for section_title, section_body in sections:
+            sentences = [
+                s.strip()
+                for s in _SENTENCE_SPLIT_RE.split(re.sub(r"\n{2,}", " ", section_body).strip())
+                if s.strip()
+            ]
+            if len(sentences) <= 2 or len(section_body) <= self.chunk_size:
+                if section_body.strip():
+                    chunks.append(self._make_chunk(document, section_title, section_body, chunk_idx))
+                    chunk_idx += 1
+                continue
+
+            vectorizer = TfidfVectorizer(ngram_range=(1, 2), stop_words="english")
+            try:
+                sent_vecs = normalize(vectorizer.fit_transform(sentences).toarray(), norm="l2")
+                adjacent_sims = [
+                    float(np.dot(sent_vecs[i], sent_vecs[i + 1]))
+                    for i in range(len(sentences) - 1)
+                ]
+                threshold = float(
+                    np.percentile(adjacent_sims, self.semantic_breakpoint_percentile)
+                )
+            except ValueError:
+                adjacent_sims = [1.0] * (len(sentences) - 1)
+                threshold = -1.0
+
+            current: list[str] = [sentences[0]]
+            current_len = len(sentences[0])
+
+            for i, sent in enumerate(sentences[1:]):
+                sim = adjacent_sims[i]
+                projected = current_len + len(sent) + 1
+                topic_shift = sim <= threshold and current_len >= int(self.chunk_size * 0.45)
+                if (topic_shift or projected > self.chunk_size) and current:
+                    chunks.append(
+                        self._make_chunk(document, section_title, " ".join(current), chunk_idx)
                     )
+                    chunk_idx += 1
+                    # Keep last sentence as light semantic overlap if within budget
+                    if self.chunk_overlap > 0 and len(current[-1]) <= self.chunk_overlap:
+                        current = [current[-1], sent]
+                    else:
+                        current = [sent]
+                    current_len = sum(len(s) for s in current) + max(0, len(current) - 1)
+                else:
+                    current.append(sent)
+                    current_len = projected
+
+            if current:
+                chunks.append(
+                    self._make_chunk(document, section_title, " ".join(current), chunk_idx)
                 )
                 chunk_idx += 1
 
         return chunks
-
-    def chunk_documents(self, documents: list[Document]) -> list[Chunk]:
-        """Chunk a batch of documents."""
-        all_chunks: list[Chunk] = []
-        for doc in documents:
-            all_chunks.extend(self.chunk_document(doc))
-        return all_chunks
 
     def _split_into_sections(self, content: str, default_section: str) -> list[tuple[str, str]]:
         """Group Markdown content by headings so chunks retain structural context."""
@@ -255,7 +362,6 @@ def load_document_from_bytes(
             )
         ]
 
-    # Markdown, plain text, and source code files
     frontmatter, body = _parse_frontmatter(raw_text) if suffix == ".md" else ({}, raw_text)
     merged_meta = {**meta, **frontmatter}
     title_match = re.match(r"^#\s+(.+)$", body, re.MULTILINE)

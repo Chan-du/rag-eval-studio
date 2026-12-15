@@ -5,7 +5,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from rag_eval_studio.models import (
+    ChunkingStrategy,
     EvalSample,
+    ExperimentRunRecord,
+    QueryTransformMode,
+    RAGResponse,
     RetrievalStrategy,
     StrategyBenchmarkResult,
     SweepPoint,
@@ -16,6 +20,7 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     documents_indexed: int
     chunks_indexed: int
+    chunking_strategy: ChunkingStrategy
     llm_provider: str
     llm_model: str
     embedding_provider: str
@@ -47,6 +52,17 @@ class QueryRequest(BaseModel):
         default=None,
         examples=[{"category": "retrieval"}],
     )
+    query_transform: QueryTransformMode = "none"
+    use_cache: bool = True
+
+
+class BatchQueryRequest(BaseModel):
+    queries: list[QueryRequest] = Field(..., min_length=1, max_length=50)
+
+
+class BatchQueryResponse(BaseModel):
+    count: int
+    responses: list[RAGResponse]
 
 
 class EvaluateRequest(BaseModel):
@@ -55,7 +71,10 @@ class EvaluateRequest(BaseModel):
     )
     top_k: int = Field(default=4, ge=1, le=10)
     alpha: float | None = Field(default=None, ge=0.0, le=1.0)
+    query_transform: QueryTransformMode = "none"
     use_llm_judge: bool = False
+    log_run: bool = False
+    tag: str = ""
 
 
 class EvaluateResponse(BaseModel):
@@ -65,8 +84,9 @@ class EvaluateResponse(BaseModel):
 
 class SweepRequest(BaseModel):
     strategy: RetrievalStrategy = "hybrid_rerank"
+    chunking_strategies: list[ChunkingStrategy] = Field(default_factory=lambda: ["section"])
     chunk_sizes: list[int] = Field(default_factory=lambda: [300, 450, 650])
-    alphas: list[float] = Field(default_factory=lambda: [0.2, 0.5, 0.8])
+    alphas: list[float] = Field(default_factory=lambda: [0.25, 0.5, 0.75])
     top_ks: list[int] = Field(default_factory=lambda: [3, 5])
 
 
@@ -85,3 +105,8 @@ class GenerateEvalRequest(BaseModel):
 class GenerateEvalResponse(BaseModel):
     num_samples: int
     samples: list[EvalSample]
+
+
+class ExperimentHistoryResponse(BaseModel):
+    count: int
+    runs: list[ExperimentRunRecord]

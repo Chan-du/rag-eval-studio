@@ -1,10 +1,12 @@
-"""Core domain models for documents, retrieval, generation, evaluation, and sweeps."""
+"""Core domain models for documents, chunking, retrieval, generation, evaluation, and tracking."""
 
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 RetrievalStrategy = Literal["bm25", "vector", "hybrid", "hybrid_rerank"]
+ChunkingStrategy = Literal["fixed", "section", "semantic"]
+QueryTransformMode = Literal["none", "prf", "hyde"]
 
 
 class Document(BaseModel):
@@ -66,9 +68,12 @@ class RAGResponse(BaseModel):
     """Full end-to-end RAG response including retrieved evidence and telemetry."""
 
     query: str
+    expanded_query: str | None = None
     strategy: RetrievalStrategy
+    query_transform: QueryTransformMode = "none"
     answer: str
     abstained: bool = False
+    cache_hit: bool = False
     citations: list[Citation]
     retrieved_chunks: list[RetrievedChunk]
     filters_applied: dict[str, str] = Field(default_factory=dict)
@@ -115,6 +120,7 @@ class SampleEvalResult(BaseModel):
     mrr: float
     ndcg_at_k: float
     faithfulness: float
+    citation_attribution: float = 0.0
     answer_relevance: float
     rouge_l: float
     citation_precision: float
@@ -129,6 +135,8 @@ class StrategyBenchmarkResult(BaseModel):
     """Aggregated benchmark metrics for a single retrieval strategy."""
 
     strategy: RetrievalStrategy
+    chunking_strategy: ChunkingStrategy = "section"
+    query_transform: QueryTransformMode = "none"
     top_k: int
     alpha: float | None = None
     chunk_size: int | None = None
@@ -139,6 +147,7 @@ class StrategyBenchmarkResult(BaseModel):
     avg_mrr: float
     avg_ndcg_at_k: float
     avg_faithfulness: float
+    avg_citation_attribution: float = 0.0
     avg_answer_relevance: float
     avg_rouge_l: float
     avg_citation_precision: float
@@ -152,6 +161,7 @@ class SweepPoint(BaseModel):
     """Single hyperparameter experiment result in a grid search sweep."""
 
     strategy: RetrievalStrategy
+    chunking_strategy: ChunkingStrategy = "section"
     chunk_size: int
     chunk_overlap: int
     top_k: int
@@ -184,3 +194,30 @@ class RegressionReport(BaseModel):
     deltas: list[MetricDelta] = Field(default_factory=list)
     regressed_samples: list[dict[str, Any]] = Field(default_factory=list)
     improved_samples: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ExperimentRunRecord(BaseModel):
+    """Persisted benchmark experiment run stored in SQLite."""
+
+    run_id: str
+    created_at: str
+    git_commit: str
+    strategy: str
+    chunking_strategy: str
+    query_transform: str
+    chunk_size: int
+    top_k: int
+    alpha: float
+    num_samples: int
+    avg_hit_at_k: float
+    avg_recall_at_k: float
+    avg_precision_at_k: float
+    avg_mrr: float
+    avg_ndcg_at_k: float
+    avg_faithfulness: float
+    avg_citation_attribution: float
+    avg_rouge_l: float
+    abstention_accuracy: float | None = None
+    avg_latency_ms: float
+    p95_latency_ms: float
+    tag: str = ""

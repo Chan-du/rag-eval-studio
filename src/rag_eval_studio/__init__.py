@@ -1,3 +1,3 @@
-"""RAG Eval Studio: Hybrid Retrieval, Reranking & Automated RAG Evaluation Platform."""
+"""RAG Eval Studio: Hybrid Retrieval, Reranking, Experiment Tracking & Automated RAG Evaluation."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

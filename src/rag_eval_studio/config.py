@@ -30,19 +30,26 @@ class Settings(BaseSettings):
     cohere_api_key: str = ""
     cohere_rerank_model: str = "rerank-v3.5"
 
-    # Retrieval & chunking defaults
+    # Retrieval, chunking & context packing defaults
+    chunking_strategy: Literal["fixed", "section", "semantic"] = "section"
     chunk_size: int = 450
     chunk_overlap: int = 80
     default_top_k: int = 4
     rrf_k: int = 60
-    hybrid_alpha: float = 0.5  # Weight for dense vector vs BM25
-    abstention_threshold: float = 0.08  # Minimum lexical/semantic signal before refusing to answer
+    hybrid_alpha: float = 0.5
+    max_context_tokens: int = 1800
+    enable_lost_in_middle: bool = False
+    enable_query_cache: bool = True
+    cache_max_size: int = 256
+    cache_ttl_seconds: int = 300
+    abstention_threshold: float = 0.08
 
     # Data & persistence paths
     project_root: Path = Path(__file__).resolve().parents[2]
     corpus_dir: Path = project_root / "data" / "corpus"
     eval_dataset_path: Path = project_root / "data" / "eval_dataset.json"
     index_dir: Path = project_root / ".rag_index"
+    tracker_db_path: Path = project_root / ".rag_eval_runs.db"
 
     # API settings
     api_host: str = "0.0.0.0"

@@ -1,4 +1,4 @@
-"""Information retrieval (IR), grounded generation, ROUGE-L, and failure-diagnosis metrics."""
+"""Information retrieval (IR), grounded generation, citation attribution, and failure-diagnosis metrics."""
 
 from __future__ import annotations
 
@@ -98,6 +98,41 @@ def faithfulness_score(answer: str, retrieved_chunks: list[RetrievedChunk]) -> f
         sent_scores.append(len(sent_terms & context_terms) / len(sent_terms))
 
     return round(sum(sent_scores) / len(sent_scores), 4) if sent_scores else 0.0
+
+
+def citation_attribution_score(answer: str, retrieved_chunks: list[RetrievedChunk]) -> float:
+    """Verifies that each cited sentence is specifically supported by the chunk(s) it cites.
+
+    Detects misattributed citations (e.g. citing [2] for a claim that actually came from [1]).
+    """
+    if not answer.strip() or not retrieved_chunks:
+        return 0.0
+
+    chunk_vocab = {
+        idx: set(tokenize(f"{rc.chunk.title} {rc.chunk.section} {rc.chunk.text}"))
+        for idx, rc in enumerate(retrieved_chunks, start=1)
+    }
+
+    # Split into sentence-like segments keeping trailing citations attached
+    segments = [s.strip() for s in re.split(r"(?<=[.!?\]])\s+(?=[A-Z0-9])", answer.strip()) if s.strip()]
+    scores: list[float] = []
+
+    for seg in segments:
+        cited_ids = [int(m) for m in _CITATION_RE.findall(seg)]
+        if not cited_ids:
+            continue
+        claim_terms = set(tokenize(_CITATION_RE.sub("", seg)))
+        if not claim_terms:
+            continue
+        cited_vocab: set[str] = set()
+        for cid in cited_ids:
+            cited_vocab.update(chunk_vocab.get(cid, set()))
+        if not cited_vocab:
+            scores.append(0.0)
+        else:
+            scores.append(len(claim_terms & cited_vocab) / len(claim_terms))
+
+    return round(sum(scores) / len(scores), 4) if scores else 0.0
 
 
 def answer_relevance_score(answer: str, reference_answer: str) -> float:
