@@ -1,0 +1,20 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    command: uvicorn rag_eval_studio.api.main:app --host 0.0.0.0 --port 8000
+
+  ui:
+    build: .
+    ports:
+      - "8501:8501"
+    env_file:
+      - path: .env
+        required: false
+    command: streamlit run src/rag_eval_studio/ui/app.py --server.address=0.0.0.0 --server.port=8501
+    depends_on:
+      - api

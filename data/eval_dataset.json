@@ -1,0 +1,86 @@
+[
+  {
+    "sample_id": "q01",
+    "category": "rag",
+    "question": "How does Reciprocal Rank Fusion (RRF) combine BM25 and dense vector search results?",
+    "relevant_doc_ids": ["rag_architecture"],
+    "reference_answer": "Reciprocal Rank Fusion merges ranked lists from heterogeneous retrievers using score(d) = sum(w_i / (k + rank_i(d))) with smoothing constant k typically set to 60, avoiding score calibration issues."
+  },
+  {
+    "sample_id": "q02",
+    "category": "rag",
+    "question": "Why is section-aware chunking preferred over naive fixed-character chunking?",
+    "relevant_doc_ids": ["rag_architecture"],
+    "reference_answer": "Section-aware chunking preserves Markdown headings as metadata and splits on sentence boundaries with overlap instead of breaking sentences apart."
+  },
+  {
+    "sample_id": "q03",
+    "category": "evaluation",
+    "question": "What are the three components of the RAG Triad for evaluating RAG systems?",
+    "relevant_doc_ids": ["llm_evaluation"],
+    "reference_answer": "The RAG Triad consists of Context Relevance, Faithfulness (or Groundedness), and Answer Relevance."
+  },
+  {
+    "sample_id": "q04",
+    "category": "evaluation",
+    "question": "What is the difference between Recall@K, MRR, and NDCG@K in retrieval evaluation?",
+    "relevant_doc_ids": ["llm_evaluation"],
+    "reference_answer": "Recall@K measures the fraction of relevant documents retrieved in the top K, MRR measures the reciprocal rank of the first relevant result, and NDCG@K accounts for both relevance and ranking position across multiple relevant documents."
+  },
+  {
+    "sample_id": "q05",
+    "category": "transformers",
+    "question": "How does KV caching speed up autoregressive LLM decoding?",
+    "relevant_doc_ids": ["transformer_fundamentals"],
+    "reference_answer": "KV caching stores previously computed key and value tensors in GPU HBM so new tokens attend to cached states, reducing per-step generation complexity from quadratic to linear."
+  },
+  {
+    "sample_id": "q06",
+    "category": "transformers",
+    "question": "How does FlashAttention reduce memory usage and speed up self-attention?",
+    "relevant_doc_ids": ["transformer_fundamentals"],
+    "reference_answer": "FlashAttention tiles Q, K, and V blocks in fast GPU SRAM to avoid materializing the full N x N attention matrix in high-bandwidth memory, achieving 2x to 4x speedups."
+  },
+  {
+    "sample_id": "q07",
+    "category": "finetuning",
+    "question": "When should an engineering team choose RAG over fine-tuning?",
+    "relevant_doc_ids": ["finetuning_lora"],
+    "reference_answer": "Choose RAG when knowledge changes frequently, requires strict source attribution, or resides in proprietary databases; choose fine-tuning to adapt style, domain jargon, or structured tool-calling reliability."
+  },
+  {
+    "sample_id": "q08",
+    "category": "finetuning",
+    "question": "How do LoRA and QLoRA reduce GPU memory during LLM fine-tuning?",
+    "relevant_doc_ids": ["finetuning_lora"],
+    "reference_answer": "LoRA freezes base weights and injects trainable low-rank matrices into attention projections, while QLoRA quantizes the frozen base model to 4-bit NormalFloat (NF4) with double quantization."
+  },
+  {
+    "sample_id": "q09",
+    "category": "finetuning",
+    "question": "How does Direct Preference Optimization (DPO) simplify RLHF?",
+    "relevant_doc_ids": ["finetuning_lora"],
+    "reference_answer": "DPO eliminates the separate reward model and PPO loop by directly optimizing the policy on chosen versus rejected pairs using a closed-form binary cross-entropy objective."
+  },
+  {
+    "sample_id": "q10",
+    "category": "vector_db",
+    "question": "How does HNSW indexing work and what does efSearch control?",
+    "relevant_doc_ids": ["vector_databases"],
+    "reference_answer": "HNSW builds a multi-layered proximity graph with long-range links in upper layers and dense local connections in lower layers; efSearch trades off query latency for higher recall."
+  },
+  {
+    "sample_id": "q11",
+    "category": "vector_db",
+    "question": "How do IVF-PQ and scalar or binary quantization reduce vector database RAM usage?",
+    "relevant_doc_ids": ["vector_databases"],
+    "reference_answer": "IVF-PQ partitions vectors into Voronoi cells and compresses sub-vectors into codebook indices, while int8 scalar and binary quantization cut memory footprints by 4x to 32x."
+  },
+  {
+    "sample_id": "q12",
+    "category": "agents",
+    "question": "What guardrails make production ReAct agents reliable when calling external tools?",
+    "relevant_doc_ids": ["agentic_workflows"],
+    "reference_answer": "Reliable ReAct agents use strict JSON Schema or Pydantic validation, input/output guardrails, maximum step budgets, tool permission scopes, and human-in-the-loop approval gates for irreversible actions."
+  }
+]
